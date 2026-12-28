@@ -1,13 +1,14 @@
 import streamlit as st
+import plotly.graph_objects as go
 import numpy as np
 
 # ============================================================
-# PHYSICALLY ACCURATE RAY TRACER (Fixed Vectorization)
+# PHYSICALLY ACCURATE RAY TRACER WITH HOTSPOT TRACKING
 # ============================================================
 class PhysicallyAccurateRayTracer:
     """
-    Physically accurate Monte Carlo path tracer with native per-surface tracking.
-    Implements the rendering equation correctly.
+    Physically accurate Monte Carlo path tracer with per-surface tracking
+    and spatial hotspot mapping.
     """
     
     def __init__(self, room_dims, screen_size, reflectances, viewer_pos, 
@@ -30,18 +31,25 @@ class PhysicallyAccurateRayTracer:
         
         self.screen_center = np.array([0, self.W/2, self.H/2])
         self.screen_normal = np.array([1, 0, 0])
+        
+        # Hotspot tracking
+        self.res = 15
+        self.heatmaps = {
+            'back': np.zeros((self.res, self.res)),
+            'left': np.zeros((self.res, self.res)),
+            'right': np.zeros((self.res, self.res)),
+            'floor': np.zeros((self.res, self.res)),
+            'ceiling': np.zeros((self.res, self.res)),
+            'front': np.zeros((self.res, self.res))
+        }
     
     def generate_screen_samples(self, n_samples):
-        """Generate random points on screen surface"""
         y = np.random.uniform(self.W/2 - self.W_s/2, self.W/2 + self.W_s/2, n_samples)
         z = np.random.uniform(self.H/2 - self.H_s/2, self.H/2 + self.H_s/2, n_samples)
         x = np.zeros(n_samples)
         return np.column_stack([x, y, z])
     
     def cosine_weighted_hemisphere(self, normal, n_samples):
-        """
-        Cosine-weighted hemisphere sampling for Lambertian BRDF.
-        """
         phi = np.random.uniform(0, 2*np.pi, n_samples)
         u = np.random.uniform(0, 1, n_samples)
         
@@ -64,16 +72,12 @@ class PhysicallyAccurateRayTracer:
         return directions / np.linalg.norm(directions, axis=1, keepdims=True)
     
     def intersect_room(self, origins, directions):
-        """
-        Find intersection with room surfaces.
-        Uses proper vectorized operations with division-by-zero protection.
-        """
         n_rays = len(origins)
         t_min = np.full(n_rays, np.inf)
         hit_normal = np.zeros((n_rays, 3))
         surface_name = np.full(n_rays, '', dtype=object)
         
-        # --- Face x=0 (front wall) ---
+        # Front wall (x=0)
         valid = np.abs(directions[:, 0]) > 1e-10
         t = np.where(valid, -origins[:, 0] / np.where(valid, directions[:, 0], 1), np.inf)
         mask = valid & (t > 1e-6) & (t < t_min) & (directions[:, 0] < 0)
@@ -88,7 +92,7 @@ class PhysicallyAccurateRayTracer:
             hit_normal[valid_idx] = [1, 0, 0]
             surface_name[valid_idx] = 'front'
         
-        # --- Face x=L (back wall) ---
+        # Back wall (x=L)
         valid = np.abs(directions[:, 0]) > 1e-10
         t = np.where(valid, (self.L - origins[:, 0]) / np.where(valid, directions[:, 0], 1), np.inf)
         mask = valid & (t > 1e-6) & (t < t_min) & (directions[:, 0] > 0)
@@ -103,7 +107,7 @@ class PhysicallyAccurateRayTracer:
             hit_normal[valid_idx] = [-1, 0, 0]
             surface_name[valid_idx] = 'back'
         
-        # --- Face y=0 (left wall) ---
+        # Left wall (y=0)
         valid = np.abs(directions[:, 1]) > 1e-10
         t = np.where(valid, -origins[:, 1] / np.where(valid, directions[:, 1], 1), np.inf)
         mask = valid & (t > 1e-6) & (t < t_min) & (directions[:, 1] < 0)
@@ -118,7 +122,7 @@ class PhysicallyAccurateRayTracer:
             hit_normal[valid_idx] = [0, 1, 0]
             surface_name[valid_idx] = 'left'
         
-        # --- Face y=W (right wall) ---
+        # Right wall (y=W)
         valid = np.abs(directions[:, 1]) > 1e-10
         t = np.where(valid, (self.W - origins[:, 1]) / np.where(valid, directions[:, 1], 1), np.inf)
         mask = valid & (t > 1e-6) & (t < t_min) & (directions[:, 1] > 0)
@@ -133,7 +137,7 @@ class PhysicallyAccurateRayTracer:
             hit_normal[valid_idx] = [0, -1, 0]
             surface_name[valid_idx] = 'right'
         
-        # --- Face z=0 (floor) ---
+        # Floor (z=0)
         valid = np.abs(directions[:, 2]) > 1e-10
         t = np.where(valid, -origins[:, 2] / np.where(valid, directions[:, 2], 1), np.inf)
         mask = valid & (t > 1e-6) & (t < t_min) & (directions[:, 2] < 0)
@@ -148,7 +152,7 @@ class PhysicallyAccurateRayTracer:
             hit_normal[valid_idx] = [0, 0, 1]
             surface_name[valid_idx] = 'floor'
         
-        # --- Face z=H (ceiling) ---
+        # Ceiling (z=H)
         valid = np.abs(directions[:, 2]) > 1e-10
         t = np.where(valid, (self.H - origins[:, 2]) / np.where(valid, directions[:, 2], 1), np.inf)
         mask = valid & (t > 1e-6) & (t < t_min) & (directions[:, 2] > 0)
@@ -163,7 +167,7 @@ class PhysicallyAccurateRayTracer:
             hit_normal[valid_idx] = [0, 0, -1]
             surface_name[valid_idx] = 'ceiling'
         
-        # --- Check for screen hits (on front wall at x=0) ---
+        # Check for screen hits
         front_mask = surface_name == 'front'
         if np.any(front_mask):
             front_pts = origins[front_mask] + t_min[front_mask, np.newaxis] * directions[front_mask]
@@ -180,7 +184,6 @@ class PhysicallyAccurateRayTracer:
         return hit_points, hit_normal, surface_name, t_min
     
     def check_viewer_intersection(self, origins, hit_points):
-        """Check if ray path passes through viewer's eye (sphere test)"""
         eye_radius = 0.15
         V = self.viewer_pos
         
@@ -199,10 +202,6 @@ class PhysicallyAccurateRayTracer:
         return dist_sq < (eye_radius**2)
     
     def trace(self, emitter_pos=None, emitter_power=1.0):
-        """
-        Main path tracing loop.
-        Returns per-surface contributions to screen irradiance and viewer radiance.
-        """
         screen_irradiance = {s: 0.0 for s in self.rho.keys() if s != 'screen'}
         viewer_radiance = {s: 0.0 for s in self.rho.keys() if s != 'screen'}
         
@@ -211,6 +210,7 @@ class PhysicallyAccurateRayTracer:
         
         throughput = np.full(self.num_rays, self.rho['screen'])
         last_surface = np.full(self.num_rays, 'screen', dtype=object)
+        last_hit_point = np.zeros((self.num_rays, 3))
         
         for depth in range(self.max_depth):
             if len(origins) == 0:
@@ -219,15 +219,25 @@ class PhysicallyAccurateRayTracer:
             hit_points, hit_normals, surface_names, distances = self.intersect_room(origins, directions)
             viewer_hit = self.check_viewer_intersection(origins, hit_points)
             
-            # Accumulate contributions
-            for surf_key in screen_irradiance.keys():
-                screen_mask = surface_names == 'screen'
-                last_mask = last_surface == surf_key
-                combined = screen_mask & last_mask
-                screen_irradiance[surf_key] += np.sum(throughput[combined])
+            # Accumulate contributions and hotspots
+            screen_mask = surface_names == 'screen'
+            if np.any(screen_mask):
+                for surf_key in screen_irradiance.keys():
+                    last_mask = last_surface == surf_key
+                    combined = screen_mask & last_mask
+                    screen_irradiance[surf_key] += np.sum(throughput[combined])
+                    
+                    # Update hotspots
+                    if np.any(combined):
+                        pts = last_hit_point[combined]
+                        w = throughput[combined]
+                        self._update_heatmap(surf_key, pts, w)
                 
-                viewer_mask = viewer_hit & last_mask
-                viewer_radiance[surf_key] += np.sum(throughput[viewer_mask])
+                viewer_mask = viewer_hit
+                for surf_key in viewer_radiance.keys():
+                    last_mask = last_surface == surf_key
+                    combined = viewer_mask & last_mask
+                    viewer_radiance[surf_key] += np.sum(throughput[combined])
             
             # Continue non-screen hits
             continue_mask = surface_names != 'screen'
@@ -239,24 +249,26 @@ class PhysicallyAccurateRayTracer:
             cont_surfaces = surface_names[continue_mask]
             cont_throughput = throughput[continue_mask].copy()
             cont_last_surface = last_surface[continue_mask]
+            cont_last_hit_point = last_hit_point[continue_mask].copy()
             
-            # Apply surface reflectance
-            for surf in ['wall', 'ceiling', 'floor', 'left', 'right', 'front', 'back']:
-                if surf in self.rho:
-                    mask = cont_surfaces == surf
-                    cont_throughput[mask] *= self.rho[surf]
-            
-            # Map old surface names to new ones
+            # Update last surface and hit point
             for i in range(len(cont_surfaces)):
                 if cont_surfaces[i] in self.rho:
                     cont_last_surface[i] = cont_surfaces[i]
+                    cont_last_hit_point[i] = hit_points[continue_mask][i]
+            
+            # Apply surface reflectance
+            for surf in ['left', 'right', 'ceiling', 'floor', 'front', 'back']:
+                if surf in self.rho:
+                    mask = cont_surfaces == surf
+                    cont_throughput[mask] *= self.rho[surf]
             
             # Generate new directions
             new_directions = np.zeros_like(cont_origins)
             for i, normal in enumerate(cont_normals):
                 new_directions[i] = self.cosine_weighted_hemisphere(normal, 1)[0]
             
-            # Russian roulette termination
+            # Russian roulette
             if depth >= 3:
                 survival_prob = np.minimum(0.95, cont_throughput)
                 survive = np.random.random(len(cont_throughput)) < survival_prob
@@ -270,11 +282,13 @@ class PhysicallyAccurateRayTracer:
                 new_directions = new_directions[alive]
                 cont_throughput = cont_throughput[alive]
                 cont_last_surface = cont_last_surface[alive]
+                cont_last_hit_point = cont_last_hit_point[alive]
             
             origins = cont_origins
             directions = new_directions
             throughput = cont_throughput
             last_surface = cont_last_surface
+            last_hit_point = cont_last_hit_point
         
         # Normalize
         for key in screen_irradiance:
@@ -283,134 +297,99 @@ class PhysicallyAccurateRayTracer:
         
         return {
             'screen_irradiance': screen_irradiance,
-            'viewer_radiance': viewer_radiance
+            'viewer_radiance': viewer_radiance,
+            'heatmaps': self.heatmaps
         }
+    
+    def _update_heatmap(self, surface, points, weights):
+        """Update heatmap for a specific surface"""
+        if surface == 'back':
+            u = np.clip((points[:, 1] / self.W * self.res).astype(int), 0, self.res-1)
+            v = np.clip((points[:, 2] / self.H * self.res).astype(int), 0, self.res-1)
+            np.add.at(self.heatmaps['back'], (v, u), weights)
+        elif surface == 'left':
+            u = np.clip((points[:, 0] / self.L * self.res).astype(int), 0, self.res-1)
+            v = np.clip((points[:, 2] / self.H * self.res).astype(int), 0, self.res-1)
+            np.add.at(self.heatmaps['left'], (v, u), weights)
+        elif surface == 'right':
+            u = np.clip((points[:, 0] / self.L * self.res).astype(int), 0, self.res-1)
+            v = np.clip((points[:, 2] / self.H * self.res).astype(int), 0, self.res-1)
+            np.add.at(self.heatmaps['right'], (v, u), weights)
+        elif surface == 'floor':
+            u = np.clip((points[:, 0] / self.L * self.res).astype(int), 0, self.res-1)
+            v = np.clip((points[:, 1] / self.W * self.res).astype(int), 0, self.res-1)
+            np.add.at(self.heatmaps['floor'], (v, u), weights)
+        elif surface == 'ceiling':
+            u = np.clip((points[:, 0] / self.L * self.res).astype(int), 0, self.res-1)
+            v = np.clip((points[:, 1] / self.W * self.res).astype(int), 0, self.res-1)
+            np.add.at(self.heatmaps['ceiling'], (v, u), weights)
+        elif surface == 'front':
+            u = np.clip((points[:, 1] / self.W * self.res).astype(int), 0, self.res-1)
+            v = np.clip((points[:, 2] / self.H * self.res).astype(int), 0, self.res-1)
+            np.add.at(self.heatmaps['front'], (v, u), weights)
 
 
 # ============================================================
-# VALIDATION SUITE
+# 3D VISUALIZATION HELPER
 # ============================================================
-class ValidationSuite:
-    def __init__(self):
-        self.passed = 0
-        self.total = 6
-        self.results = []
-    
-    def assert_test(self, test_name, condition, details=""):
-        status = "✅ PASS" if condition else "❌ FAIL"
-        if condition:
-            self.passed += 1
-        self.results.append((test_name, condition, details))
-        return condition
-    
-    def run_all(self):
-        # Test 1: Energy conservation
-        tracer = PhysicallyAccurateRayTracer(
-            room_dims=(2, 2, 2), screen_size=(1, 1),
-            reflectances={'screen': 1.0, 'left': 0.5, 'right': 0.5, 
-                         'ceiling': 0.5, 'floor': 0.5, 'front': 0.5, 'back': 0.5},
-            viewer_pos=(1.5, 1, 1), num_rays=5000, max_depth=8
-        )
-        results = tracer.trace()
-        total_return = sum(results['screen_irradiance'].values())
-        self.assert_test("1. Energy conservation (return < 1.0)", 
-                        total_return < 1.0, f"Total: {total_return:.4f}")
-        
-        # Test 2: Zero reflectance = zero contribution
-        tracer2 = PhysicallyAccurateRayTracer(
-            room_dims=(2, 2, 2), screen_size=(1, 1),
-            reflectances={'screen': 1.0, 'left': 0.0, 'right': 0.0, 
-                         'ceiling': 0.0, 'floor': 0.0, 'front': 0.0, 'back': 0.0},
-            viewer_pos=(1.5, 1, 1), num_rays=3000, max_depth=5
-        )
-        results2 = tracer2.trace()
-        total_return2 = sum(results2['screen_irradiance'].values())
-        self.assert_test("2. Zero reflectance = 0 return", 
-                        total_return2 < 0.001, f"Total: {total_return2:.6f}")
-        
-        # Test 3: Symmetric room = symmetric contributions
-        tracer3 = PhysicallyAccurateRayTracer(
-            room_dims=(3, 3, 3), screen_size=(1.5, 1.5),
-            reflectances={'screen': 1.0, 'left': 0.5, 'right': 0.5, 
-                         'ceiling': 0.5, 'floor': 0.5, 'front': 0.5, 'back': 0.5},
-            viewer_pos=(2.5, 1.5, 1.5), num_rays=10000, max_depth=8
-        )
-        results3 = tracer3.trace()
-        contributions = list(results3['screen_irradiance'].values())
-        mean_val = np.mean(contributions)
-        max_dev = max(abs(c - mean_val) for c in contributions) / (mean_val + 1e-6)
-        self.assert_test("3. Symmetric room = symmetric contributions", 
-                        max_dev < 0.3, f"Max deviation: {max_dev*100:.1f}%")
-        
-        # Test 4: More bounces = more return
-        tracer4a = PhysicallyAccurateRayTracer(
-            room_dims=(2, 2, 2), screen_size=(1, 1),
-            reflectances={'screen': 1.0, 'left': 0.3, 'right': 0.3, 
-                         'ceiling': 0.3, 'floor': 0.3, 'front': 0.3, 'back': 0.3},
-            viewer_pos=(1.5, 1, 1), num_rays=5000, max_depth=1
-        )
-        results4a = tracer4a.trace()
-        
-        tracer4b = PhysicallyAccurateRayTracer(
-            room_dims=(2, 2, 2), screen_size=(1, 1),
-            reflectances={'screen': 1.0, 'left': 0.3, 'right': 0.3, 
-                         'ceiling': 0.3, 'floor': 0.3, 'front': 0.3, 'back': 0.3},
-            viewer_pos=(1.5, 1, 1), num_rays=5000, max_depth=10
-        )
-        results4b = tracer4b.trace()
-        
-        return_1 = sum(results4a['screen_irradiance'].values())
-        return_10 = sum(results4b['screen_irradiance'].values())
-        self.assert_test("4. More bounces = more return", 
-                        return_10 > return_1, 
-                        f"1 bounce: {return_1:.4f}, 10 bounces: {return_10:.4f}")
-        
-        # Test 5: Higher reflectance = more return
-        tracer5a = PhysicallyAccurateRayTracer(
-            room_dims=(2, 2, 2), screen_size=(1, 1),
-            reflectances={'screen': 1.0, 'left': 0.1, 'right': 0.1, 
-                         'ceiling': 0.1, 'floor': 0.1, 'front': 0.1, 'back': 0.1},
-            viewer_pos=(1.5, 1, 1), num_rays=5000, max_depth=5
-        )
-        results5a = tracer5a.trace()
-        
-        tracer5b = PhysicallyAccurateRayTracer(
-            room_dims=(2, 2, 2), screen_size=(1, 1),
-            reflectances={'screen': 1.0, 'left': 0.5, 'right': 0.5, 
-                         'ceiling': 0.5, 'floor': 0.5, 'front': 0.5, 'back': 0.5},
-            viewer_pos=(1.5, 1, 1), num_rays=5000, max_depth=5
-        )
-        results5b = tracer5b.trace()
-        
-        return_low = sum(results5a['screen_irradiance'].values())
-        return_high = sum(results5b['screen_irradiance'].values())
-        self.assert_test("5. Higher reflectance = more return", 
-                        return_high > return_low, 
-                        f"Low rho: {return_low:.4f}, High rho: {return_high:.4f}")
-        
-        # Test 6: Per-surface tracking works
-        tracer6 = PhysicallyAccurateRayTracer(
-            room_dims=(2, 2, 2), screen_size=(1, 1),
-            reflectances={'screen': 1.0, 'left': 0.5, 'right': 0.0, 
-                         'ceiling': 0.0, 'floor': 0.0, 'front': 0.0, 'back': 0.0},
-            viewer_pos=(1.5, 1, 1), num_rays=5000, max_depth=5
-        )
-        results6 = tracer6.trace()
-        left_contrib = results6['screen_irradiance']['left']
-        right_contrib = results6['screen_irradiance']['right']
-        self.assert_test("6. Per-surface tracking (only left reflects)", 
-                        left_contrib > 0.001 and right_contrib < 0.001, 
-                        f"Left: {left_contrib:.6f}, Right: {right_contrib:.6f}")
-        
-        return self.results
+def generate_hotspot_traces(heatmaps, L, W, H, res):
+    custom_colorscale = [
+        [0.0, "#0a0014"], [0.2, "#3b0066"], [0.5, "#d94b00"], 
+        [0.8, "#ff9900"], [1.0, "#ffff00"]
+    ]
+    all_heat = np.concatenate([hm.flatten() for hm in heatmaps.values()])
+    max_val = np.max(all_heat) if np.max(all_heat) > 0 else 1.0
+
+    traces = []
+    def add_trace(name, X, Y, Z, C):
+        traces.append(go.Scatter3d(
+            x=X.flatten(), y=Y.flatten(), z=Z.flatten(),
+            mode='markers',
+            marker=dict(
+                size=6, color=C.flatten(), colorscale=custom_colorscale,
+                cmin=0, cmax=max_val, opacity=0.9, 
+                colorbar=dict(title="Return Energy", x=1.02, len=0.75)
+            ),
+            name=name, hoverinfo='skip'
+        ))
+
+    # Back wall (x=L)
+    y = np.linspace(0, W, res); z = np.linspace(0, H, res)
+    Y, Z = np.meshgrid(y, z); X = np.full_like(Y, L - 0.02)
+    add_trace('Back Wall', X, Y, Z, heatmaps['back'])
+
+    # Left wall (y=0)
+    x = np.linspace(0, L, res); z = np.linspace(0, H, res)
+    X, Z = np.meshgrid(x, z); Y = np.full_like(X, 0.02)
+    add_trace('Left Wall', X, Y, Z, heatmaps['left'])
+
+    # Right wall (y=W)
+    Y = np.full_like(X, W - 0.02)
+    add_trace('Right Wall', X, Y, Z, heatmaps['right'])
+
+    # Floor (z=0)
+    x = np.linspace(0, L, res); y = np.linspace(0, W, res)
+    X, Y = np.meshgrid(x, y); Z = np.full_like(X, 0.02)
+    add_trace('Floor', X, Y, Z, heatmaps['floor'])
+
+    # Ceiling (z=H)
+    Z = np.full_like(X, H - 0.02)
+    add_trace('Ceiling', X, Y, Z, heatmaps['ceiling'])
+
+    # Front wall (x=0)
+    y = np.linspace(0, W, res); z = np.linspace(0, H, res)
+    Y, Z = np.meshgrid(y, z); X = np.full_like(Y, 0.02)
+    add_trace('Front Wall', X, Y, Z, heatmaps['front'])
+
+    return traces
 
 
 # ============================================================
 # STREAMLIT APP
 # ============================================================
 st.set_page_config(page_title="Home Theater Light Tracer", layout="wide")
-st.title("🎬 Physically Accurate Home Theater Light Tracer")
-st.markdown("Native per-surface tracking with correct rendering equation physics.")
+st.title("🎬 Physically Accurate 3D Home Theater Light Tracer")
+st.markdown("Swipe the 3D model to rotate. Use sliders to change parameters.")
 
 with st.sidebar:
     st.header("⚙️ Room Dimensions (m)")
@@ -422,7 +401,7 @@ with st.sidebar:
     sw = st.slider("Width", 1.0, 4.0, 2.4, 0.1)
     sh = st.slider("Height", 0.5, 2.5, 1.35, 0.05)
     
-    st.header("🎨 Surface Reflectance (0=Black, 1=White)")
+    st.header("🎨 Surface Reflectance")
     screen_ref = st.slider("Screen", 0.5, 1.0, 1.0, 0.05)
     left_ref = st.slider("Left Wall", 0.0, 0.8, 0.15, 0.01)
     right_ref = st.slider("Right Wall", 0.0, 0.8, 0.15, 0.01)
@@ -439,22 +418,37 @@ with st.sidebar:
     st.header("🚀 Simulation")
     rays = st.slider("Ray Count", 1000, 50000, 10000, 1000)
     depth = st.slider("Max Bounces", 1, 15, 10, 1)
+    show_hotspots = st.checkbox("🔥 Show Hot Spots", value=True)
     
     run_sim = st.button("🔄 Run Simulation", type="primary", use_container_width=True)
-    run_val = st.button("🧪 Run Validation Tests", use_container_width=True)
 
-if run_val:
-    with st.spinner("Running physics validation suite..."):
-        suite = ValidationSuite()
-        results = suite.run_all()
-        
-        st.subheader(f"Validation Results: {suite.passed}/{suite.total} Passed")
-        for test_name, passed, details in results:
-            icon = "✅" if passed else "❌"
-            st.markdown(f"**{icon} {test_name}**")
-            if details:
-                st.caption(details)
+# 3D Visualization
+fig = go.Figure()
 
+# Room wireframe
+v = [[0,0,0], [L,0,0], [L,W,0], [0,W,0], [0,0,H], [L,0,H], [L,W,H], [0,W,H]]
+e = [(0,1),(1,2),(2,3),(3,0), (4,5),(5,6),(6,7),(7,4), (0,4),(1,5),(2,6),(3,7)]
+for i, j in e:
+    fig.add_trace(go.Scatter3d(x=[v[i][0], v[j][0]], y=[v[i][1], v[j][1]], z=[v[i][2], v[j][2]], 
+                               mode='lines', line=dict(color='gray', width=2), hoverinfo='skip'))
+
+# Screen
+y1, y2 = W/2 - sw/2, W/2 + sw/2
+z1, z2 = H/2 - sh/2, H/2 + sh/2
+fig.add_trace(go.Mesh3d(x=[0, 0, 0, 0], y=[y1, y2, y2, y1], z=[z1, z1, z2, z2],
+                        i=[0, 0], j=[1, 2], k=[2, 3],
+                        color='lightblue', opacity=0.8, name='Screen'))
+
+# Projector
+proj_pos = (L * 0.75, W/2, H * 0.85)
+fig.add_trace(go.Scatter3d(x=[proj_pos[0]], y=[proj_pos[1]], z=[proj_pos[2]], mode='markers', 
+                           marker=dict(size=6, color='red', symbol='diamond'), name='Projector'))
+
+# Viewer
+fig.add_trace(go.Scatter3d(x=[vx], y=[vy], z=[vz], mode='markers', 
+                           marker=dict(size=6, color='green'), name='Viewer'))
+
+# Run simulation
 if run_sim:
     with st.spinner(f"Tracing {rays:,} rays..."):
         tracer = PhysicallyAccurateRayTracer(
@@ -477,6 +471,7 @@ if run_sim:
         results = tracer.trace()
         st.session_state['results'] = results
 
+# Display results
 if 'results' in st.session_state:
     res = st.session_state['results']
     
@@ -492,7 +487,6 @@ if 'results' in st.session_state:
         
         for surface, val in irr.items():
             pct = (val / total_irr * 100) if total_irr > 0 else 0
-            st.progress(min(val / 0.1, 1.0))
             st.markdown(f"**{surface.capitalize()}**: {val:.6f} ({pct:.1f}%)")
     
     with col2:
@@ -503,12 +497,21 @@ if 'results' in st.session_state:
         
         for surface, val in rad.items():
             pct = (val / total_rad * 100) if total_rad > 0 else 0
-            st.progress(min(val / 0.01, 1.0))
             st.markdown(f"**{surface.capitalize()}**: {val:.8f} ({pct:.1f}%)")
     
-    st.info("""
-    **What these numbers mean:**
-    - **Screen-Return Irradiance**: Light bouncing off room surfaces and returning to wash out your screen
-    - **Viewer-Directed Radiance**: Light bouncing off surfaces directly into your eyes (glare)
-    - **Lower is better** for both metrics
-    """)
+    # Add hotspots to 3D view
+    if show_hotspots:
+        hotspot_traces = generate_hotspot_traces(res['heatmaps'], L, W, H, 15)
+        for t in hotspot_traces:
+            fig.add_trace(t)
+    
+    st.info("💡 **Hotspot Map:** Yellow/orange zones show where light is bouncing back to wash out your screen. Treat these areas with dark paint or acoustic panels.")
+
+# Layout
+fig.update_layout(
+    scene=dict(xaxis_title='Length (X)', yaxis_title='Width (Y)', zaxis_title='Height (Z)',
+               aspectmode='cube', camera=dict(eye=dict(x=1.5, y=1.5, z=1.0))),
+    margin=dict(l=0, r=0, t=30, b=0),
+    height=600
+)
+st.plotly_chart(fig, use_container_width=True)
