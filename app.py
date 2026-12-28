@@ -3,7 +3,7 @@ import plotly.graph_objects as go
 import numpy as np
 
 # ==========================================
-# 1. UPGRADED RAY TRACER (True Culprit Tracking)
+# 1. PHYSICALLY ACCURATE RAY TRACER (Global Illumination)
 # ==========================================
 class HomeTheaterRayTracer:
     def __init__(self, room_dims, screen_size, projector_pos, viewer_pos,
@@ -99,100 +99,91 @@ class HomeTheaterRayTracer:
         origins = self.generate_screen_points(self.num_rays)
         directions = self.lambertian_direction(self.screen_normal, self.num_rays)
         weights = np.full(self.num_rays, self.reflectances['screen'] * self.screen_gain)
-        active = np.ones(self.num_rays, dtype=bool)
+        
         total_light_on_screen = np.zeros(self.num_rays)
         viewer_glare = 0.0
         
-        # NEW: Track the LAST wall hit for each ray to find the true "culprits"
+        # Track the last ROOM surface hit to find the true culprits
         last_wall_hit = np.zeros((self.num_rays, 3))
         last_wall_normal = np.zeros((self.num_rays, 3))
         
         for bounce in range(self.max_bounces):
-            if not np.any(active): break
-            act_origins, act_directions, act_weights = origins[active], directions[active], weights[active]
-            hit_points, hit_normals, hit_surfaces, _ = self.ray_box_intersect(act_origins, act_directions)
+            hit_points, hit_normals, hit_surfaces, _ = self.ray_box_intersect(origins, directions)
             
-            active_indices = np.where(active)[0]
-            
-            # --- VIEWER GLARE ---
+            # --- 1. VIEWER GLARE CHECK ---
             V = self.viewer_pos
-            P1, P2 = act_origins, hit_points
+            P1, P2 = origins, hit_points
             line_vec = P2 - P1
             pt_vec = V - P1
             line_len_sq = np.sum(line_vec**2, axis=1)
             safe_mask = line_len_sq > 1e-10
-            t = np.zeros(len(P1))
+            t = np.zeros(self.num_rays)
             t[safe_mask] = np.sum(pt_vec[safe_mask] * line_vec[safe_mask], axis=1) / line_len_sq[safe_mask]
             t = np.clip(t, 0, 1)
             closest = P1 + t[:, np.newaxis] * line_vec
             dist_sq = np.sum((V - closest)**2, axis=1)
             hit_mask = dist_sq < (self.eye_radius**2)
-            viewer_glare += np.sum(act_weights[hit_mask])
+            viewer_glare += np.sum(weights[hit_mask])
 
-            # --- SCREEN RETURN (THE CULPRIT TRACKER) ---
+            # --- 2. SCREEN RETURNS & CULPRIT TRACKING ---
             screen_mask = hit_surfaces == 'screen'
             if np.any(screen_mask):
-                returned_weights = act_weights[screen_mask]
-                total_light_on_screen[active_indices[screen_mask]] += returned_weights
+                total_light_on_screen[screen_mask] += weights[screen_mask]
                 
-                # Where did these rays come from? (The last wall they bounced off)
-                culprit_pts = last_wall_hit[active_indices[screen_mask]]
-                culprit_norms = last_wall_normal[active_indices[screen_mask]]
+                # Attribute this return to the last room surface the ray bounced off
+                culprit_pts = last_wall_hit[screen_mask]
+                culprit_norms = last_wall_normal[screen_mask]
                 
-                # Add to heatmaps ONLY for the walls that actually returned light to the screen
                 m = culprit_norms[:, 0] < -0.5
                 if np.any(m):
                     u = np.clip((culprit_pts[m, 1] / self.W * self.res).astype(int), 0, self.res-1)
                     v = np.clip((culprit_pts[m, 2] / self.H * self.res).astype(int), 0, self.res-1)
-                    np.add.at(self.heatmaps['back_wall'], (v, u), returned_weights[m])
+                    np.add.at(self.heatmaps['back_wall'], (v, u), weights[screen_mask][m])
                     
                 m = culprit_norms[:, 1] > 0.5
                 if np.any(m):
                     u = np.clip((culprit_pts[m, 0] / self.L * self.res).astype(int), 0, self.res-1)
                     v = np.clip((culprit_pts[m, 2] / self.H * self.res).astype(int), 0, self.res-1)
-                    np.add.at(self.heatmaps['left_wall'], (v, u), returned_weights[m])
+                    np.add.at(self.heatmaps['left_wall'], (v, u), weights[screen_mask][m])
                     
                 m = culprit_norms[:, 1] < -0.5
                 if np.any(m):
                     u = np.clip((culprit_pts[m, 0] / self.L * self.res).astype(int), 0, self.res-1)
                     v = np.clip((culprit_pts[m, 2] / self.H * self.res).astype(int), 0, self.res-1)
-                    np.add.at(self.heatmaps['right_wall'], (v, u), returned_weights[m])
+                    np.add.at(self.heatmaps['right_wall'], (v, u), weights[screen_mask][m])
                     
                 m = culprit_norms[:, 2] > 0.5
                 if np.any(m):
                     u = np.clip((culprit_pts[m, 0] / self.L * self.res).astype(int), 0, self.res-1)
                     v = np.clip((culprit_pts[m, 1] / self.W * self.res).astype(int), 0, self.res-1)
-                    np.add.at(self.heatmaps['floor'], (v, u), returned_weights[m])
+                    np.add.at(self.heatmaps['floor'], (v, u), weights[screen_mask][m])
                     
                 m = culprit_norms[:, 2] < -0.5
                 if np.any(m):
                     u = np.clip((culprit_pts[m, 0] / self.L * self.res).astype(int), 0, self.res-1)
                     v = np.clip((culprit_pts[m, 1] / self.W * self.res).astype(int), 0, self.res-1)
-                    np.add.at(self.heatmaps['ceiling'], (v, u), returned_weights[m])
+                    np.add.at(self.heatmaps['ceiling'], (v, u), weights[screen_mask][m])
 
-            # --- UPDATE LAST WALL HIT FOR CONTINUING RAYS ---
-            continue_mask = ~screen_mask
-            if not np.any(continue_mask): break
+            # --- 3. UPDATE LAST ROOM SURFACE HIT ---
+            room_mask = hit_surfaces != 'screen'
+            if np.any(room_mask):
+                last_wall_hit[room_mask] = hit_points[room_mask]
+                last_wall_normal[room_mask] = hit_normals[room_mask]
             
-            cont_origins = hit_points[continue_mask]
-            cont_normals = hit_normals[continue_mask]
-            cont_surfaces = hit_surfaces[continue_mask]
-            cont_weights = act_weights[continue_mask].copy()
-            
-            # Record the wall hit for the next bounce
-            cont_indices = active_indices[continue_mask]
-            last_wall_hit[cont_indices] = cont_origins
-            last_wall_normal[cont_indices] = cont_normals
-            
-            for surface in ['wall', 'ceiling', 'floor']:
-                mask = cont_surfaces == surface
-                cont_weights[mask] *= self.reflectances.get(surface, 0.1)
+            # --- 4. APPLY PHYSICALLY ACCURATE REFLECTANCE DECAY ---
+            for surface, ref in [('wall', self.reflectances.get('wall', 0.1)), 
+                                 ('ceiling', self.reflectances.get('ceiling', 0.1)), 
+                                 ('floor', self.reflectances.get('floor', 0.1)),
+                                 ('screen', self.reflectances.get('screen', 1.0))]:
+                weights[hit_surfaces == surface] *= ref
                 
-            new_directions = np.zeros_like(cont_origins)
-            for i, normal in enumerate(cont_normals):
+            # --- 5. GENERATE NEW DIRECTIONS & UPDATE ORIGINS FOR NEXT BOUNCE ---
+            new_directions = np.zeros_like(directions)
+            for i, normal in enumerate(hit_normals):
                 new_directions[i] = self.lambertian_direction(normal, 1)[0]
                 
-            origins[cont_indices], directions[cont_indices], weights[cont_indices] = cont_origins, new_directions, cont_weights
+            origins = hit_points
+            directions = new_directions
             
         return {
             'avg_screen_return': np.mean(total_light_on_screen),
@@ -249,7 +240,7 @@ def generate_hotspot_traces(heatmaps, L, W, H, res):
 # ==========================================
 st.set_page_config(page_title="Home Theater 3D Tracer", layout="wide")
 st.title("🎬 3D Home Theater Light Tracer")
-st.markdown("Use the sliders to change your room. Swipe the 3D model to rotate it!")
+st.markdown("Physically accurate global illumination model. Swipe the 3D model to rotate it!")
 
 with st.sidebar:
     st.header("⚙️ Room Dimensions (m)")
@@ -299,7 +290,7 @@ fig.add_trace(go.Scatter3d(x=[view_pos[0]], y=[view_pos[1]], z=[view_pos[2]], mo
                            marker=dict(size=6, color='green'), name='Viewer'))
 
 if run_sim:
-    with st.spinner("Tracing rays & finding true culprits..."):
+    with st.spinner("Tracing rays with physically accurate global illumination..."):
         tracer = HomeTheaterRayTracer(
             room_dims=(L, W, H), screen_size=(sw, sh),
             projector_pos=proj_pos, viewer_pos=view_pos,
@@ -319,7 +310,7 @@ if run_sim:
 if 'results' in st.session_state:
     avg_screen, total_screen, avg_glare, total_glare = st.session_state['results']
     
-    st.success("Simulation Complete!")
+    st.success("Simulation Complete! (Now includes accurate screen inter-reflection)")
     c1, c2, c3 = st.columns(3)
     c1.metric("Screen Return", f"{avg_screen*100:.3f} %")
     c2.metric("Viewer Glare", f"{avg_glare*100:.3f} %")
@@ -336,7 +327,7 @@ if 'results' in st.session_state:
         for t in hotspot_traces:
             fig.add_trace(t)
             
-    st.info("💡 **True Culprit Map:** This heatmap now strictly shows the exact zones on your walls that are **actively feeding light back to the screen**. The bright yellow zones are the exact spots you need to treat with dark paint or acoustic panels to fix your contrast!")
+    st.info("💡 **Physically Accurate Culprit Map:** This model now correctly allows light to bounce off the screen and continue illuminating the room. The heatmap shows the *room surfaces* responsible for feeding that light back, giving you the true targets for acoustic panels or dark paint.")
 
 fig.update_layout(
     scene=dict(xaxis_title='Length (X)', yaxis_title='Width (Y)', zaxis_title='Height (Z)',
