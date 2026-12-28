@@ -3,7 +3,7 @@ import plotly.graph_objects as go
 import numpy as np
 
 # ==========================================
-# 1. YOUR RAY TRACER MODEL (Unchanged)
+# 1. YOUR RAY TRACER MODEL (Corrected Math)
 # ==========================================
 class HomeTheaterRayTracer:
     def __init__(self, room_dims, screen_size, projector_pos, viewer_pos,
@@ -40,40 +40,70 @@ class HomeTheaterRayTracer:
         return directions / np.linalg.norm(directions, axis=1, keepdims=True)
 
     def ray_box_intersect(self, origins, directions, t_max=100):
+        """Find intersection of rays with room surfaces (Fully Vectorized)"""
         n_rays = len(origins)
         t_hit = np.full(n_rays, t_max)
         hit_normal = np.zeros((n_rays, 3))
         hit_surface = np.full(n_rays, '', dtype=object)
         
-        # Simplified intersection logic for the app
-        faces = [
-            ('x=0', [1,0,0], lambda o,d: -o[0]/d[0], lambda d: d[0]<0),
-            ('x=L', [-1,0,0], lambda o,d: (self.L-o[0])/d[0], lambda d: d[0]>0),
-            ('y=0', [0,1,0], lambda o,d: -o[1]/d[1], lambda d: d[1]<0),
-            ('y=W', [0,-1,0], lambda o,d: (self.W-o[1])/d[1], lambda d: d[1]>0),
-            ('z=0', [0,0,1], lambda o,d: -o[2]/d[2], lambda d: d[2]<0),
-            ('z=H', [0,0,-1], lambda o,d: (self.H-o[2])/d[2], lambda d: d[2]>0)
-        ]
+        # Face x=0 (screen wall)
+        valid = np.abs(directions[:, 0]) > 1e-10
+        t = np.where(valid, -origins[:, 0] / np.where(valid, directions[:, 0], 1), t_max)
+        mask = valid & (t > 1e-6) & (t < t_hit) & (directions[:, 0] < 0)
+        y_hit = origins[mask, 1] + t[mask] * directions[mask, 1]
+        z_hit = origins[mask, 2] + t[mask] * directions[mask, 2]
+        on_screen = (y_hit >= self.W/2 - self.screen_w/2) & (y_hit <= self.W/2 + self.screen_w/2) & \
+                   (z_hit >= self.H/2 - self.screen_h/2) & (z_hit <= self.H/2 + self.screen_h/2)
+        idx = np.where(mask)[0]
+        screen_idx = idx[on_screen]
+        wall_idx = idx[~on_screen]
+        t_hit[screen_idx] = t[mask][on_screen]
+        hit_normal[screen_idx] = [1, 0, 0]
+        hit_surface[screen_idx] = 'screen'
+        t_hit[wall_idx] = t[mask][~on_screen]
+        hit_normal[wall_idx] = [1, 0, 0]
+        hit_surface[wall_idx] = 'wall'
         
-        for name, norm, calc_t, valid_dir in faces:
-            valid = np.abs(directions[:, [0,1,2][['x','y','z'].index(name[0])]]) > 1e-10
-            t = np.where(valid, calc_t(origins, directions), t_max)
-            mask = valid & (t > 1e-6) & (t < t_hit) & valid_dir(directions)
-            
-            if name == 'x=0':
-                y_hit = origins[mask, 1] + t[mask] * directions[mask, 1]
-                z_hit = origins[mask, 2] + t[mask] * directions[mask, 2]
-                on_screen = (y_hit >= self.W/2 - self.screen_w/2) & (y_hit <= self.W/2 + self.screen_w/2) & \
-                            (z_hit >= self.H/2 - self.screen_h/2) & (z_hit <= self.H/2 + self.screen_h/2)
-                idx = np.where(mask)[0]
-                screen_idx = idx[on_screen]
-                wall_idx = idx[~on_screen]
-                t_hit[screen_idx] = t[mask][on_screen]; hit_normal[screen_idx] = norm; hit_surface[screen_idx] = 'screen'
-                t_hit[wall_idx] = t[mask][~on_screen]; hit_normal[wall_idx] = norm; hit_surface[wall_idx] = 'wall'
-            else:
-                t_hit[mask] = t[mask]; hit_normal[mask] = norm
-                hit_surface[mask] = 'wall' if 'x' in name or 'y' in name else name[1:]
-
+        # Face x=L (back wall)
+        valid = np.abs(directions[:, 0]) > 1e-10
+        t = np.where(valid, (self.L - origins[:, 0]) / np.where(valid, directions[:, 0], 1), t_max)
+        mask = valid & (t > 1e-6) & (t < t_hit) & (directions[:, 0] > 0)
+        t_hit[mask] = t[mask]
+        hit_normal[mask] = [-1, 0, 0]
+        hit_surface[mask] = 'wall'
+        
+        # Face y=0 (left wall)
+        valid = np.abs(directions[:, 1]) > 1e-10
+        t = np.where(valid, -origins[:, 1] / np.where(valid, directions[:, 1], 1), t_max)
+        mask = valid & (t > 1e-6) & (t < t_hit) & (directions[:, 1] < 0)
+        t_hit[mask] = t[mask]
+        hit_normal[mask] = [0, 1, 0]
+        hit_surface[mask] = 'wall'
+        
+        # Face y=W (right wall)
+        valid = np.abs(directions[:, 1]) > 1e-10
+        t = np.where(valid, (self.W - origins[:, 1]) / np.where(valid, directions[:, 1], 1), t_max)
+        mask = valid & (t > 1e-6) & (t < t_hit) & (directions[:, 1] > 0)
+        t_hit[mask] = t[mask]
+        hit_normal[mask] = [0, -1, 0]
+        hit_surface[mask] = 'wall'
+        
+        # Face z=0 (floor)
+        valid = np.abs(directions[:, 2]) > 1e-10
+        t = np.where(valid, -origins[:, 2] / np.where(valid, directions[:, 2], 1), t_max)
+        mask = valid & (t > 1e-6) & (t < t_hit) & (directions[:, 2] < 0)
+        t_hit[mask] = t[mask]
+        hit_normal[mask] = [0, 0, 1]
+        hit_surface[mask] = 'floor'
+        
+        # Face z=H (ceiling)
+        valid = np.abs(directions[:, 2]) > 1e-10
+        t = np.where(valid, (self.H - origins[:, 2]) / np.where(valid, directions[:, 2], 1), t_max)
+        mask = valid & (t > 1e-6) & (t < t_hit) & (directions[:, 2] > 0)
+        t_hit[mask] = t[mask]
+        hit_normal[mask] = [0, 0, -1]
+        hit_surface[mask] = 'ceiling'
+        
         hit_points = origins + t_hit[:, np.newaxis] * directions
         return hit_points, hit_normal, hit_surface, t_hit
 
